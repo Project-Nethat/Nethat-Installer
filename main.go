@@ -22,9 +22,10 @@ func runTUI(root string) {
 		fmt.Println("  5) Add NetHat to $PATH")
 		fmt.Println("  6) Environment Status / Doctor")
 		fmt.Println("  7) Uninstall NetHat")
+		fmt.Println("  8) Install Missing System Dependencies")
 		fmt.Println("  0) Exit")
 
-		choice := promptLine(reader, "\nSelect [0-7]: ")
+		choice := promptLine(reader, "\nSelect [0-8]: ")
 		switch choice {
 		case "1":
 			d := promptLine(reader, fmt.Sprintf("Install directory [%s]: ", root))
@@ -52,6 +53,8 @@ func runTUI(root string) {
 			cmdStatus(root)
 		case "7":
 			cmdUninstall(root, reader)
+		case "8":
+			installMissingDeps(reader, false)
 		case "0":
 			return
 		default:
@@ -106,6 +109,8 @@ func main() {
 		removeFromPath(root)
 	case "uninstall":
 		cmdUninstall(root, reader)
+	case "deps":
+		installMissingDeps(reader, *pathFlag)
 	case "bedins-add":
 		if len(args) < 2 {
 			statusErr("Usage: nethat-installer bedins-add <folder>")

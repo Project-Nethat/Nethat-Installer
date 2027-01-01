@@ -201,11 +201,95 @@ func buildAll(root string) error {
 	return nil
 }
 
+func hasPcapHeader() bool {
+	for _, p := range []string{"/usr/include/pcap/pcap.h", "/usr/include/pcap.h", "/usr/local/include/pcap/pcap.h", "/usr/local/include/pcap.h"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func missingDeps() []string {
+	var missing []string
+	for _, t := range []string{"git", "gcc", "make", "python3-config", "bwrap", "iw", "ip"} {
+		if lookPath(t) == "" {
+			missing = append(missing, t)
+		}
+	}
+	if runtime.GOOS != "windows" && !hasPcapHeader() {
+		missing = append(missing, "libpcap-headers")
+	}
+	return missing
+}
+
+func installMissingDeps(reader *bufio.Reader, autoYes bool) {
+	missing := missingDeps()
+	if len(missing) == 0 {
+		statusOK("All build and runtime dependencies are already installed.")
+		return
+	}
+	statusWarn("Missing dependencies: " + strings.Join(missing, ", "))
+	if !autoYes && !promptYesNo(reader, "Install missing dependencies using your system package manager?", true) {
+		return
+	}
+
+	if runtime.GOOS == "windows" {
+		if lookPath("winget") != "" {
+			if lookPath("git") == "" {
+				_ = runLive("", "winget", "install", "--id", "Git.Git", "-e", "--accept-package-agreements", "--accept-source-agreements")
+			}
+			if lookPath("gcc") == "" {
+				_ = runLive("", "winget", "install", "--id", "MSYS2.MSYS2", "-e", "--accept-package-agreements", "--accept-source-agreements")
+			}
+		} else if lookPath("choco") != "" {
+			_ = runLive("", "choco", "install", "-y", "git", "mingw", "make")
+		} else {
+			statusWarn("Neither winget nor choco found; install Git, MSYS2 (gcc/make), and Npcap manually.")
+		}
+		return
+	}
+
+	sudoPrefix := func(cmd []string) (string, []string) {
+		if os.Geteuid() == 0 {
+			return cmd[0], cmd[1:]
+		}
+		return "sudo", cmd
+	}
+
+	var cmd []string
+	switch {
+	case lookPath("pacman") != "":
+		cmd = []string{"pacman", "-S", "--needed", "--noconfirm", "base-devel", "git", "libpcap", "python", "bubblewrap", "iw", "iproute2"}
+	case lookPath("apt-get") != "":
+		p, a := sudoPrefix([]string{"apt-get", "update"})
+		_ = runLive("", p, a...)
+		cmd = []string{"apt-get", "install", "-y", "build-essential", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
+	case lookPath("dnf") != "":
+		cmd = []string{"dnf", "install", "-y", "gcc", "make", "git", "libpcap-devel", "python3-devel", "bubblewrap", "iw", "iproute"}
+	case lookPath("apk") != "":
+		cmd = []string{"apk", "add", "build-base", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
+	case lookPath("brew") != "":
+		cmd = []string{"brew", "install", "git", "libpcap", "python"}
+	default:
+		statusWarn("Unsupported package manager; install gcc, make, git, libpcap-dev, python3-dev, bwrap, iw, iproute2 manually.")
+		return
+	}
+
+	bin, args := sudoPrefix(cmd)
+	if err := runLive("", bin, args...); err != nil {
+		statusErr("Dependency installation failed: " + err.Error())
+		return
+	}
+	statusOK("Dependencies installed.")
+}
+
 func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
 	printBanner("NetHat v1.0 Native Installer", fmt.Sprintf("OS: %s/%s  |  Target: %s", runtime.GOOS, runtime.GOARCH, root))
 	const total = 5
 
-	stepHeader(1, total, "Checking Environment & Toolchain")
+	stepHeader(1, total, "Checking Environment & Dependencies")
+	installMissingDeps(reader, forcePath != nil && *forcePath)
 	for _, t := range []string{"git", "gcc", "make", "python3-config"} {
 		if p := lookPath(t); p != "" {
 			statusOK(fmt.Sprintf("Found %-14s -> %s", t, p))
