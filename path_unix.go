@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	pathBegin = "# >>> NetHat PATH >>>"
-	pathEnd   = "# <<< NetHat PATH <<<"
+	pathBegin = "# >>> Readwire PATH >>>"
+	pathEnd   = "# <<< Readwire PATH <<<"
 )
 
 func addToPath(dirs []string, binDir string) {
@@ -48,9 +48,9 @@ func addToPath(dirs []string, binDir string) {
 	}
 
 	if binDir != "" {
-		target := filepath.Join(binDir, "nethat")
+		target := filepath.Join(binDir, "readwire")
 		if _, err := os.Stat(target); err == nil {
-			link := "/usr/local/bin/nethat"
+			link := "/usr/local/bin/readwire"
 			_ = os.Remove(link)
 			if err := os.Symlink(target, link); err == nil {
 				statusOK("Linked " + link + " -> " + target)
@@ -58,7 +58,7 @@ func addToPath(dirs []string, binDir string) {
 		}
 	}
 	if self, err := os.Executable(); err == nil {
-		link := "/usr/local/bin/nethat-installer"
+		link := "/usr/local/bin/readwire-installer"
 		_ = os.Remove(link)
 		if err := os.Symlink(self, link); err == nil {
 			statusOK("Linked " + link + " -> " + self)
@@ -80,12 +80,12 @@ func removeFromPath(_ string) {
 			if strings.Contains(txt, pathBegin) {
 				cleaned := re.ReplaceAllString(txt, "\n")
 				if err := os.WriteFile(p, []byte(cleaned), 0o644); err == nil {
-					statusOK("Removed NetHat PATH block from " + p)
+					statusOK("Removed Readwire PATH block from " + p)
 				}
 			}
 		}
 	}
-	for _, link := range []string{"/usr/local/bin/nethat", "/usr/local/bin/nethat-installer"} {
+	for _, link := range []string{"/usr/local/bin/readwire", "/usr/local/bin/readwire-installer"} {
 		if fi, err := os.Lstat(link); err == nil && (fi.Mode()&os.ModeSymlink) != 0 {
 			if os.Remove(link) == nil {
 				statusOK("Removed symlink " + link)

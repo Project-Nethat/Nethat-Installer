@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bufio"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,11 +19,11 @@ var (
 	idRe    = regexp.MustCompile(`(?m)^\s*id\s+(\d+)\b`)
 )
 
-func scanBedinsIndex(libDir string) (map[int]bool, map[string]bool) {
+func scanTrsIndex(libDir string) (map[int]bool, map[string]bool) {
 	ids := make(map[int]bool)
 	protos := make(map[string]bool)
 	_ = filepath.WalkDir(libDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".bedins") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".trs") {
 			return nil
 		}
 		raw, rerr := os.ReadFile(path)
@@ -43,21 +44,88 @@ func scanBedinsIndex(libDir string) (map[int]bool, map[string]bool) {
 	return ids, protos
 }
 
-func mergeBedinsFolder(srcDir, root string) {
+func listTrsCategories(srcLib string) []string {
+	entries, err := os.ReadDir(srcLib)
+	if err != nil {
+		return nil
+	}
+	var cats []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			cats = append(cats, e.Name())
+		}
+	}
+	sort.Strings(cats)
+	return cats
+}
+
+// selectAndStageTrsLib lets users install all or a chosen subset of trs_lib categories.
+func selectAndStageTrsLib(root string, reader *bufio.Reader, autoAll bool) {
+	srcLib := filepath.Join(root, "trail", "trs_lib")
+	dstLib := filepath.Join(root, "trs_lib")
+	cats := listTrsCategories(srcLib)
+	if len(cats) == 0 {
+		statusWarn("No trs_lib categories found in " + srcLib)
+		return
+	}
+
+	selected := cats
+	if !autoAll && reader != nil {
+		fmt.Println("\n  Select Trail (.trs) Library Categories to install:")
+		for i, c := range cats {
+			ids, protos := scanTrsIndex(filepath.Join(srcLib, c))
+			fmt.Printf("    %2d) %-14s (%d protocols, %d IDs)\n", i+1, c, len(protos), len(ids))
+		}
+		ans := promptLine(reader, "  Enter numbers (e.g. 1,3) or 'all' [all]: ")
+		if ans != "" && strings.ToLower(ans) != "all" {
+			var chosen []string
+			seen := map[string]bool{}
+			for _, tok := range strings.Split(ans, ",") {
+				idx, err := strconv.Atoi(strings.TrimSpace(tok))
+				if err == nil && idx >= 1 && idx <= len(cats) {
+					c := cats[idx-1]
+					if !seen[c] {
+						seen[c] = true
+						chosen = append(chosen, c)
+					}
+				}
+			}
+			if len(chosen) > 0 {
+				selected = chosen
+			} else {
+				statusWarn("No valid category numbers entered; installing all.")
+			}
+		}
+	}
+
+	_ = os.RemoveAll(dstLib)
+	_ = os.MkdirAll(dstLib, 0o755)
+	if readme, err := os.ReadFile(filepath.Join(srcLib, "README.md")); err == nil {
+		_ = os.WriteFile(filepath.Join(dstLib, "README.md"), readme, 0o644)
+	}
+	for _, c := range selected {
+		if err := copyDir(filepath.Join(srcLib, c), filepath.Join(dstLib, c)); err != nil {
+			statusWarn("Failed to copy " + c + ": " + err.Error())
+		}
+	}
+	statusOK(fmt.Sprintf("Staged trs_lib modules: %s", strings.Join(selected, ", ")))
+}
+
+func mergeTrsFolder(srcDir, root string) {
 	fi, err := os.Stat(srcDir)
 	if err != nil || !fi.IsDir() {
 		statusErr("Folder not found: " + srcDir)
 		return
 	}
 
-	dstMain := filepath.Join(root, "bedins_lib")
-	dstBedcode := filepath.Join(root, "bedcode", "bedins_lib")
+	dstMain := filepath.Join(root, "trs_lib")
+	dstTrail := filepath.Join(root, "trail", "trs_lib")
 	_ = os.MkdirAll(dstMain, 0o755)
 
-	existingIDs, existingProtos := scanBedinsIndex(dstMain)
+	existingIDs, existingProtos := scanTrsIndex(dstMain)
 	var files []string
 	_ = filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".bedins") {
+		if err == nil && !d.IsDir() && strings.HasSuffix(d.Name(), ".trs") {
 			files = append(files, path)
 		}
 		return nil
@@ -114,10 +182,10 @@ func mergeBedinsFolder(srcDir, root string) {
 			invalid++
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(root, "bedcode")); err == nil {
-			targetBC := filepath.Join(dstBedcode, rel)
-			_ = os.MkdirAll(filepath.Dir(targetBC), 0o755)
-			_ = os.WriteFile(targetBC, raw, 0o644)
+		if _, err := os.Stat(filepath.Join(root, "trail")); err == nil {
+			targetTR := filepath.Join(dstTrail, rel)
+			_ = os.MkdirAll(filepath.Dir(targetTR), 0o755)
+			_ = os.WriteFile(targetTR, raw, 0o644)
 		}
 
 		for _, n := range fileIDs {
@@ -132,8 +200,8 @@ func mergeBedinsFolder(srcDir, root string) {
 	fmt.Printf("\n  Summary: %d added, %d duplicate(s) skipped, %d invalid.\n", added, skipped, invalid)
 }
 
-func downloadBedinsLibrary(urlStr, root string) {
-	tmp, err := os.MkdirTemp("", "nethat_bedins_*")
+func downloadTrsLibrary(urlStr, root string) {
+	tmp, err := os.MkdirTemp("", "readwire_trs_*")
 	if err != nil {
 		statusErr(err.Error())
 		return
@@ -147,10 +215,10 @@ func downloadBedinsLibrary(urlStr, root string) {
 			return
 		}
 		src := repoDir
-		if fi, err := os.Stat(filepath.Join(repoDir, "bedins_lib")); err == nil && fi.IsDir() {
-			src = filepath.Join(repoDir, "bedins_lib")
+		if fi, err := os.Stat(filepath.Join(repoDir, "trs_lib")); err == nil && fi.IsDir() {
+			src = filepath.Join(repoDir, "trs_lib")
 		}
-		mergeBedinsFolder(src, root)
+		mergeTrsFolder(src, root)
 		return
 	}
 
@@ -161,9 +229,13 @@ func downloadBedinsLibrary(urlStr, root string) {
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		statusErr("HTTP error: " + resp.Status)
+		return
+	}
 
-	archPath := filepath.Join(tmp, "archive.zip")
-	out, err := os.Create(archPath)
+	zipPath := filepath.Join(tmp, "lib.zip")
+	out, err := os.Create(zipPath)
 	if err != nil {
 		statusErr(err.Error())
 		return
@@ -171,35 +243,34 @@ func downloadBedinsLibrary(urlStr, root string) {
 	_, _ = io.Copy(out, resp.Body)
 	_ = out.Close()
 
-	zr, err := zip.OpenReader(archPath)
+	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		statusErr("Failed to open zip archive: " + err.Error())
+		statusErr("Invalid zip: " + err.Error())
 		return
 	}
 	defer zr.Close()
 
-	extDir := filepath.Join(tmp, "extracted")
-	_ = os.MkdirAll(extDir, 0o755)
+	extractDir := filepath.Join(tmp, "unzipped")
 	for _, f := range zr.File {
-		dst := filepath.Join(extDir, filepath.Clean(f.Name))
-		if !strings.HasPrefix(dst, extDir+string(os.PathSeparator)) {
+		target := filepath.Join(extractDir, f.Name)
+		if !strings.HasPrefix(target, filepath.Clean(extractDir)+string(os.PathSeparator)) {
 			continue
 		}
 		if f.FileInfo().IsDir() {
-			_ = os.MkdirAll(dst, 0o755)
+			_ = os.MkdirAll(target, 0o755)
 			continue
 		}
-		_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+		_ = os.MkdirAll(filepath.Dir(target), 0o755)
 		rc, err := f.Open()
 		if err != nil {
 			continue
 		}
-		w, err := os.Create(dst)
+		dst, err := os.Create(target)
 		if err == nil {
-			_, _ = io.Copy(w, rc)
-			_ = w.Close()
+			_, _ = io.Copy(dst, rc)
+			_ = dst.Close()
 		}
 		_ = rc.Close()
 	}
-	mergeBedinsFolder(extDir, root)
+	mergeTrsFolder(extractDir, root)
 }

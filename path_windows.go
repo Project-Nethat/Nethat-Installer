@@ -32,6 +32,6 @@ func removeFromPath(root string) {
 		`if ($cur) { $parts = ($cur -split ';') | Where-Object { $_ -ne '' -and $_ -ne '` + binDir + `' }; ` +
 		`[Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User') }`
 	if err := exec.Command("powershell", "-NoProfile", "-Command", ps).Run(); err == nil {
-		statusOK("Cleaned NetHat entries from Windows User PATH.")
+		statusOK("Cleaned Readwire entries from Windows User PATH.")
 	}
 }

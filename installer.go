@@ -15,17 +15,17 @@ var componentRepos = []struct {
 	name string
 	url  string
 }{
-	{"bedrock", "https://github.com/Project-Nethat/Bedrock.git"},
-	{"bedcode", "https://github.com/Project-Nethat/Bedcode.git"},
-	{"netweb", "https://github.com/Project-Nethat/NetWeb.git"},
+	{"bedrock", "https://github.com/readwire/Bedrock.git"},
+	{"trail", "https://github.com/readwire/Trail.git"},
+	{"readwire-http", "https://github.com/readwire/readwire-http.git"},
 }
 
 func defaultInstallDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "NetHat"
+		return "Readwire"
 	}
-	return filepath.Join(home, "NetHat")
+	return filepath.Join(home, "Readwire")
 }
 
 func lookPath(names ...string) string {
@@ -55,13 +55,39 @@ func copyDir(src, dst string) error {
 	})
 }
 
-func syncDrivers(root string) {
-	netwebDir := filepath.Join(root, "netweb")
-	if _, err := os.Stat(netwebDir); os.IsNotExist(err) {
-		netwebDir = root
+func hasWikiInstalled(root string) bool {
+	_, err := os.Stat(filepath.Join(root, "web", "src", "wiki", "index.js"))
+	return err == nil
+}
+
+// stageWebModule copies readwire-http/web into <root>/web, optionally excluding the Wiki module.
+func stageWebModule(root string, installWiki bool) {
+	httpDir := filepath.Join(root, "readwire-http")
+	srcWeb := filepath.Join(httpDir, "web")
+	dstWeb := filepath.Join(root, "web")
+	if _, err := os.Stat(srcWeb); err != nil {
+		return
 	}
-	webDrv := filepath.Join(netwebDir, "web", "src", "drivers")
-	drvWeb := filepath.Join(netwebDir, "drivers", "web")
+	_ = os.RemoveAll(dstWeb)
+	if err := copyDir(srcWeb, dstWeb); err != nil {
+		statusWarn("Failed to stage web UI: " + err.Error())
+		return
+	}
+	if !installWiki {
+		_ = os.RemoveAll(filepath.Join(dstWeb, "src", "wiki"))
+		statusInfo("Wiki module omitted per user selection.")
+	} else {
+		statusOK("Wiki encyclopedia module installed.")
+	}
+}
+
+func syncDrivers(root string) {
+	httpDir := filepath.Join(root, "readwire-http")
+	if _, err := os.Stat(httpDir); os.IsNotExist(err) {
+		httpDir = root
+	}
+	webDrv := filepath.Join(httpDir, "web", "src", "drivers")
+	drvWeb := filepath.Join(httpDir, "drivers", "web")
 	entries, err := os.ReadDir(webDrv)
 	if err != nil {
 		return
@@ -95,8 +121,8 @@ func pyCfgFlags(flag string) []string {
 
 func buildAll(root string) error {
 	bedrockDir := filepath.Join(root, "bedrock")
-	bedcodeDir := filepath.Join(root, "bedcode")
-	netwebDir := filepath.Join(root, "netweb")
+	trailDir := filepath.Join(root, "trail")
+	httpDir := filepath.Join(root, "readwire-http")
 	buildDir := filepath.Join(root, "build")
 	binDir := filepath.Join(root, "bin")
 	_ = os.MkdirAll(buildDir, 0o755)
@@ -109,21 +135,21 @@ func buildAll(root string) error {
 		arBin = "ar"
 	}
 	if makeBin == "" || gccBin == "" {
-		return fmt.Errorf("gcc and make are required to compile NetHat")
+		return fmt.Errorf("gcc and make are required to compile Readwire")
 	}
 
 	if err := runLive("", makeBin, "-C", bedrockDir); err != nil {
 		return err
 	}
-	if err := runLive("", makeBin, "-C", bedcodeDir); err != nil {
+	if err := runLive("", makeBin, "-C", trailDir); err != nil {
 		return err
 	}
 
 	incFlags := []string{
 		"-I" + filepath.Join(bedrockDir, "include"),
-		"-I" + filepath.Join(bedcodeDir, "include"),
-		"-I" + filepath.Join(netwebDir, "bedpy", "include"),
-		"-I" + filepath.Join(netwebDir, "server", "include"),
+		"-I" + filepath.Join(trailDir, "include"),
+		"-I" + filepath.Join(httpDir, "bedpy", "include"),
+		"-I" + filepath.Join(httpDir, "server", "include"),
 	}
 	pyInc := pyCfgFlags("--includes")
 	pyLD := pyCfgFlags("--ldflags")
@@ -132,7 +158,7 @@ func buildAll(root string) error {
 	bedpyLib := filepath.Join(buildDir, "libbedpy.a")
 	args := append([]string{"-std=c11", "-Wall", "-Wextra", "-O2"}, incFlags...)
 	args = append(args, pyInc...)
-	args = append(args, "-pthread", "-c", filepath.Join(netwebDir, "bedpy", "src", "bedpy.c"), "-o", bedpyObj)
+	args = append(args, "-pthread", "-c", filepath.Join(httpDir, "bedpy", "src", "bedpy.c"), "-o", bedpyObj)
 	if err := runLive("", gccBin, args...); err != nil {
 		return err
 	}
@@ -140,7 +166,7 @@ func buildAll(root string) error {
 		return err
 	}
 
-	srvFiles, _ := filepath.Glob(filepath.Join(netwebDir, "server", "src", "*.c"))
+	srvFiles, _ := filepath.Glob(filepath.Join(httpDir, "server", "src", "*.c"))
 	sort.Strings(srvFiles)
 	var srvObjs []string
 	for _, src := range srvFiles {
@@ -157,27 +183,27 @@ func buildAll(root string) error {
 		srvObjs = append(srvObjs, obj)
 	}
 
-	srvLib := filepath.Join(buildDir, "libnethat_server.a")
+	srvLib := filepath.Join(buildDir, "libreadwire_server.a")
 	if err := runLive("", arBin, append([]string{"rcs", srvLib}, srvObjs...)...); err != nil {
 		return err
 	}
 
-	exeName := "nethat"
+	exeName := "readwire"
 	pcapFlag := "-lpcap"
 	if runtime.GOOS == "windows" {
-		exeName = "nethat.exe"
+		exeName = "readwire.exe"
 		pcapFlag = "-lwpcap"
 	}
-	nethatExe := filepath.Join(binDir, exeName)
+	readwireExe := filepath.Join(binDir, exeName)
 
 	linkArgs := append([]string{"-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-O2"}, incFlags...)
 	linkArgs = append(linkArgs, "-pthread",
-		filepath.Join(netwebDir, "server", "src", "main.c"),
+		filepath.Join(httpDir, "server", "src", "main.c"),
 		srvLib,
 		filepath.Join(bedrockDir, "build", "libbedrock.a"),
-		filepath.Join(bedcodeDir, "build", "libbedcode.a"),
+		filepath.Join(trailDir, "build", "libbedcode.a"),
 		bedpyLib,
-		"-o", nethatExe, pcapFlag,
+		"-o", readwireExe, pcapFlag,
 	)
 	linkArgs = append(linkArgs, pyLD...)
 	linkArgs = append(linkArgs, "-lm", "-pthread")
@@ -185,19 +211,14 @@ func buildAll(root string) error {
 		return err
 	}
 
-	for _, pair := range [][2]string{
-		{"web", filepath.Join(netwebDir, "web")},
-		{"bedins_lib", filepath.Join(bedcodeDir, "bedins_lib")},
-		{"scripts", filepath.Join(netwebDir, "scripts")},
-	} {
-		dst := filepath.Join(root, pair[0])
-		if _, err := os.Stat(dst); os.IsNotExist(err) {
-			if err := os.Symlink(pair[1], dst); err != nil {
-				_ = copyDir(pair[1], dst)
-			}
+	scrDst := filepath.Join(root, "scripts")
+	if _, err := os.Stat(scrDst); os.IsNotExist(err) {
+		scrSrc := filepath.Join(httpDir, "scripts")
+		if err := os.Symlink(scrSrc, scrDst); err != nil {
+			_ = copyDir(scrSrc, scrDst)
 		}
 	}
-	statusOK("Built " + nethatExe)
+	statusOK("Built " + readwireExe)
 	return nil
 }
 
@@ -285,8 +306,8 @@ func installMissingDeps(reader *bufio.Reader, autoYes bool) {
 }
 
 func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
-	printBanner("NetHat v1.0 Native Installer", fmt.Sprintf("OS: %s/%s  |  Target: %s", runtime.GOOS, runtime.GOARCH, root))
-	const total = 5
+	printBanner("Readwire v1.0 Native Installer", fmt.Sprintf("OS: %s/%s  |  Target: %s", runtime.GOOS, runtime.GOARCH, root))
+	const total = 6
 
 	stepHeader(1, total, "Checking Environment & Dependencies")
 	installMissingDeps(reader, forcePath != nil && *forcePath)
@@ -298,7 +319,7 @@ func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
 		}
 	}
 
-	stepHeader(2, total, "Cloning / Updating Bedrock, Bedcode, and NetWeb")
+	stepHeader(2, total, "Cloning / Updating Bedrock, Trail, and readwire-http")
 	_ = os.MkdirAll(root, 0o755)
 	for _, r := range componentRepos {
 		dest := filepath.Join(root, r.name)
@@ -314,37 +335,47 @@ func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
 		}
 	}
 
-	stepHeader(3, total, "Synchronizing Drivers")
+	stepHeader(3, total, "Selecting Modular .trs Library & Optional Wiki")
+	autoAll := forcePath != nil
+	selectAndStageTrsLib(root, reader, autoAll)
+	installWiki := true
+	if !autoAll && reader != nil {
+		installWiki = promptYesNo(reader, "  Install the Readwire Wiki encyclopedia module?", true)
+	}
+	stageWebModule(root, installWiki)
+
+	stepHeader(4, total, "Synchronizing Drivers")
 	syncDrivers(root)
 
-	stepHeader(4, total, "Compiling Native Binaries & Libraries")
+	stepHeader(5, total, "Compiling Native Binaries & Libraries")
 	if err := buildAll(root); err != nil {
 		statusErr("Build failed: " + err.Error())
 		return
 	}
 
-	stepHeader(5, total, "Configuring $PATH")
+	stepHeader(6, total, "Configuring $PATH")
 	doPath := false
 	if forcePath != nil {
 		doPath = *forcePath
 	} else {
-		doPath = promptYesNo(reader, "Add NetHat binaries to your $PATH?", true)
+		doPath = promptYesNo(reader, "Add Readwire binaries to your $PATH?", true)
 	}
 	if doPath {
 		addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
 	}
 
 	fmt.Println()
-	statusOK("NetHat v1.0 installed cleanly at " + root)
+	statusOK("Readwire v1.0 installed cleanly at " + root)
 	if runtime.GOOS == "windows" {
-		statusInfo("Run: " + filepath.Join(root, "bin", "nethat.exe") + " -H 127.0.0.1 -p 8080")
+		statusInfo("Run: " + filepath.Join(root, "bin", "readwire.exe") + " -H 127.0.0.1 -p 8080")
 	} else {
-		statusInfo("Run: sudo " + filepath.Join(root, "bin", "nethat") + " -H 127.0.0.1 -p 8080")
+		statusInfo("Run: sudo " + filepath.Join(root, "bin", "readwire") + " -H 127.0.0.1 -p 8080")
 	}
 }
 
 func cmdSync(root string) {
-	printBanner("NetHat v1.0 Remote Sync", "Workspace: "+root)
+	printBanner("Readwire v1.0 Remote Sync", "Workspace: "+root)
+	hadWiki := hasWikiInstalled(root)
 	for _, r := range componentRepos {
 		dest := filepath.Join(root, r.name)
 		if _, err := os.Stat(filepath.Join(dest, ".git")); err == nil {
@@ -353,6 +384,10 @@ func cmdSync(root string) {
 		}
 	}
 	syncDrivers(root)
+	stageWebModule(root, hadWiki || !dirExists(filepath.Join(root, "web")))
+	if !dirExists(filepath.Join(root, "trs_lib")) {
+		selectAndStageTrsLib(root, nil, true)
+	}
 	if err := buildAll(root); err != nil {
 		statusErr("Rebuild failed: " + err.Error())
 		return
@@ -360,10 +395,15 @@ func cmdSync(root string) {
 	statusOK("All components synchronized and rebuilt.")
 }
 
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
 func cmdStatus(root string) {
-	printBanner("NetHat v1.0 Environment Status", "Workspace: "+root)
-	ids, protos := scanBedinsIndex(filepath.Join(root, "bedins_lib"))
-	exe := filepath.Join(root, "bin", "nethat")
+	printBanner("Readwire v1.0 Environment Status", "Workspace: "+root)
+	ids, protos := scanTrsIndex(filepath.Join(root, "trs_lib"))
+	exe := filepath.Join(root, "bin", "readwire")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
@@ -372,12 +412,13 @@ func cmdStatus(root string) {
 	fmt.Printf("  Tools     : git=%v gcc=%v make=%v bwrap=%v iw=%v ip=%v\n",
 		lookPath("git") != "", lookPath("gcc", "clang") != "", lookPath("make", "mingw32-make") != "",
 		lookPath("bwrap") != "", lookPath("iw") != "", lookPath("ip") != "")
-	fmt.Printf("  BedinsLib : %d unique IDs, %d protocols\n", len(ids), len(protos))
+	fmt.Printf("  TrailLib  : %d unique IDs, %d protocols\n", len(ids), len(protos))
+	fmt.Printf("  Wiki      : %v\n", hasWikiInstalled(root))
 	fmt.Printf("  Binary    : %v (%s)\n", exeErr == nil, exe)
 }
 
 func cmdUninstall(root string, reader *bufio.Reader) {
-	printBanner("NetHat v1.0 Uninstaller", "Target: "+root)
+	printBanner("Readwire v1.0 Uninstaller", "Target: "+root)
 	removeFromPath(root)
 	for _, d := range []string{"build", "bin"} {
 		p := filepath.Join(root, d)
@@ -386,7 +427,7 @@ func cmdUninstall(root string, reader *bufio.Reader) {
 			statusOK("Removed " + p)
 		}
 	}
-	if matches, err := filepath.Glob("/tmp/nethat_session_*.pcap"); err == nil {
+	if matches, err := filepath.Glob("/tmp/readwire_session_*.pcap"); err == nil {
 		for _, m := range matches {
 			if err := os.Remove(m); err != nil {
 				statusWarn("Root-owned temp file skipped (run: sudo rm -f " + m + ")")
@@ -394,8 +435,8 @@ func cmdUninstall(root string, reader *bufio.Reader) {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		cache := filepath.Join(home, ".local", "share", "nethat")
-		if _, err := os.Stat(cache); err == nil && promptYesNo(reader, "Remove Alpine Linux rootfs cache (~/.local/share/nethat)?", false) {
+		cache := filepath.Join(home, ".local", "share", "readwire")
+		if _, err := os.Stat(cache); err == nil && promptYesNo(reader, "Remove Alpine Linux rootfs cache (~/.local/share/readwire)?", false) {
 			_ = os.RemoveAll(cache)
 			statusOK("Removed " + cache)
 		}

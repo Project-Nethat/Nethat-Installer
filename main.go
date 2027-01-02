@@ -14,18 +14,20 @@ func runTUI(root string) {
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		fmt.Println()
-		printBanner("NetHat v1.0 Native TUI Installer & Manager", fmt.Sprintf("OS: %s/%s  |  Dir: %s", runtime.GOOS, runtime.GOARCH, root))
-		fmt.Println("  1) Setup / Clone, Build & Configure $PATH")
-		fmt.Println("  2) Synchronize with Remote Repos (Bedrock, Bedcode, NetWeb)")
-		fmt.Println("  3) Add .bedins Library from Local Folder (unique merge)")
-		fmt.Println("  4) Download .bedins Library from URL (unique merge)")
-		fmt.Println("  5) Add NetHat to $PATH")
-		fmt.Println("  6) Environment Status / Doctor")
-		fmt.Println("  7) Uninstall NetHat")
-		fmt.Println("  8) Install Missing System Dependencies")
+		printBanner("Readwire v1.0 Native TUI Installer & Manager", fmt.Sprintf("OS: %s/%s  |  Dir: %s", runtime.GOOS, runtime.GOARCH, root))
+		fmt.Println("  1) Setup / Clone, Build & Configure $PATH (Interactive Modules)")
+		fmt.Println("  2) Synchronize with Remote Repos (Bedrock, Trail, readwire-http)")
+		fmt.Println("  3) Select .trs Library Categories (WiFi, Ethernet, IP, Link)")
+		fmt.Println("  4) Toggle Optional Wiki Module (Install / Remove)")
+		fmt.Println("  5) Add .trs Library from Local Folder (unique merge)")
+		fmt.Println("  6) Download .trs Library from URL (unique merge)")
+		fmt.Println("  7) Add Readwire to $PATH")
+		fmt.Println("  8) Environment Status / Doctor")
+		fmt.Println("  9) Install Missing System Dependencies")
+		fmt.Println(" 10) Uninstall Readwire")
 		fmt.Println("  0) Exit")
 
-		choice := promptLine(reader, "\nSelect [0-8]: ")
+		choice := promptLine(reader, "\nSelect [0-10]: ")
 		switch choice {
 		case "1":
 			d := promptLine(reader, fmt.Sprintf("Install directory [%s]: ", root))
@@ -38,23 +40,30 @@ func runTUI(root string) {
 		case "2":
 			cmdSync(root)
 		case "3":
-			p := promptLine(reader, "Enter path to .bedins folder: ")
-			if p != "" {
-				mergeBedinsFolder(expandHome(p), root)
-			}
+			selectAndStageTrsLib(root, reader, false)
 		case "4":
+			cur := hasWikiInstalled(root)
+			statusInfo(fmt.Sprintf("Wiki module is currently: %v", cur))
+			installWiki := promptYesNo(reader, "Install / keep the Readwire Wiki encyclopedia module?", !cur)
+			stageWebModule(root, installWiki)
+		case "5":
+			p := promptLine(reader, "Enter path to .trs folder: ")
+			if p != "" {
+				mergeTrsFolder(expandHome(p), root)
+			}
+		case "6":
 			u := promptLine(reader, "Enter Git repo or .zip URL: ")
 			if u != "" {
-				downloadBedinsLibrary(u, root)
+				downloadTrsLibrary(u, root)
 			}
-		case "5":
-			addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
-		case "6":
-			cmdStatus(root)
 		case "7":
-			cmdUninstall(root, reader)
+			addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
 		case "8":
+			cmdStatus(root)
+		case "9":
 			installMissingDeps(reader, false)
+		case "10":
+			cmdUninstall(root, reader)
 		case "0":
 			return
 		default:
@@ -73,7 +82,7 @@ func expandHome(p string) string {
 }
 
 func main() {
-	dirFlag := flag.String("dir", "", "Target NetHat install/workspace directory")
+	dirFlag := flag.String("dir", "", "Target Readwire install/workspace directory")
 	pathFlag := flag.Bool("path", false, "Add to $PATH during setup without prompting")
 	flag.Parse()
 
@@ -111,21 +120,26 @@ func main() {
 		cmdUninstall(root, reader)
 	case "deps":
 		installMissingDeps(reader, *pathFlag)
-	case "bedins-add":
+	case "trs-select":
+		selectAndStageTrsLib(root, reader, false)
+	case "wiki-on":
+		stageWebModule(root, true)
+	case "wiki-off":
+		stageWebModule(root, false)
+	case "trs-add":
 		if len(args) < 2 {
-			statusErr("Usage: nethat-installer bedins-add <folder>")
+			statusErr("Usage: readwire-installer trs-add <folder>")
 			os.Exit(1)
 		}
-		mergeBedinsFolder(expandHome(args[1]), root)
-	case "bedins-download":
+		mergeTrsFolder(expandHome(args[1]), root)
+	case "trs-download":
 		if len(args) < 2 {
-			statusErr("Usage: nethat-installer bedins-download <url>")
+			statusErr("Usage: readwire-installer trs-download <url>")
 			os.Exit(1)
 		}
-		downloadBedinsLibrary(args[1], root)
+		downloadTrsLibrary(args[1], root)
 	default:
-		fmt.Printf("Unknown command: %s\n", args[0])
-		fmt.Println("Commands: setup, sync, status, path-add, path-remove, uninstall, bedins-add, bedins-download")
+		statusErr("Unknown command: " + args[0])
 		os.Exit(1)
 	}
 }

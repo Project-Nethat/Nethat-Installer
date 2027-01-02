@@ -1,32 +1,13 @@
-# Nethat-Installer v1.0
+# Readwire Installer
 
-Native, zero-dependency compiled TUI installer & manager for the **NetHat** ecosystem (`Bedrock`, `Bedcode`, `NetWeb`).
+Cross-platform Go TUI installer, selective `.trs` library manager, optional Wiki module manager, and remote synchronizer for **Readwire** (`Bedrock`, `Trail`, and `readwire-http`).
 
-## Features
-
-- **Native Static Binaries (`dist/`)**: Pre-built for `linux/amd64`, `linux/arm64`, `linux/386`, `windows/amd64`, `windows/arm64`, `darwin/amd64`, and `darwin/arm64`.
-- **Interactive TUI & CLI**: Boxed live progress bars, streaming compiler output, OS/toolchain auto-detection, and non-interactive CLI subcommands.
-- **Standalone Setup (`setup`)**: Clones `Bedrock`, `Bedcode`, and `NetWeb`, syncs `drivers/`, compiles `libbedrock.a`, `libbedcode.a`, `libbedpy.a`, `libnethat_server.a`, links `bin/nethat`, and optionally registers `$PATH`.
-- **Remote Sync (`sync`)**: Pulls updates across all three repositories, syncs drivers, and rebuilds.
-- **`.bedins` Library Manager (`bedins-add`, `bedins-download`)**: Recursively merges nested `.bedins` folders or remote Git/zip libraries while skipping duplicate `bedcode-id`s and protocol names.
-- **Clean Uninstaller (`uninstall`)**: Removes `$PATH` entries, symlinks, build artifacts, and optional cache/install directories.
-
-## Usage
-
+## Quick Start
 ```bash
-# Interactive TUI
-./nethat-installer-linux-amd64
-
-# One-shot install into ~/NetHat and add to $PATH
-./nethat-installer-linux-amd64 --dir ~/NetHat setup --path
-
-# Manage .bedins libraries
-./nethat-installer-linux-amd64 --dir ~/NetHat bedins-add /path/to/custom_bedins
-./nethat-installer-linux-amd64 --dir ~/NetHat bedins-download https://github.com/org/bedins-pack.git
-```
-
-## Build Distributables
-
-```bash
-make dist
+./readwire-installer            # Launch interactive TUI
+./readwire-installer setup      # Non-interactive / guided setup
+./readwire-installer sync       # Pull Bedrock, Trail, readwire-http & rebuild
+./readwire-installer trs-select # Choose which trs_lib categories to install
+./readwire-installer wiki-on    # Install the Wiki encyclopedia module
+./readwire-installer wiki-off   # Remove the optional Wiki module
 ```
