@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -30,9 +31,11 @@ func addToPath(dirs []string, binDir string) {
 	block := "\n" + pathBegin + "\n" + exportLine + "\n" + pathEnd + "\n"
 	re := regexp.MustCompile(`(?s)\n?` + regexp.QuoteMeta(pathBegin) + `.*?` + regexp.QuoteMeta(pathEnd) + `\n?`)
 
-	for _, name := range []string{".bashrc", ".zshrc", ".profile"} {
+	for _, name := range []string{".bashrc", ".zshrc", ".profile", ".bash_profile"} {
 		p := filepath.Join(home, name)
-		if _, err := os.Stat(p); os.IsNotExist(err) && name != ".bashrc" {
+		_, statErr := os.Stat(p)
+		createZsh := (runtime.GOOS == "darwin" && name == ".zshrc")
+		if os.IsNotExist(statErr) && name != ".bashrc" && !createZsh {
 			continue
 		}
 		raw, _ := os.ReadFile(p)

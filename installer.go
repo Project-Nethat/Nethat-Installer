@@ -31,12 +31,7 @@ func defaultInstallDir() string {
 }
 
 func lookPath(names ...string) string {
-	for _, n := range names {
-		if p, err := exec.LookPath(n); err == nil {
-			return p
-		}
-	}
-	return ""
+	return resolveTool(names...)
 }
 
 func copyDir(src, dst string) error {
@@ -176,22 +171,36 @@ func syncDrivers(root string) {
 }
 
 func pyCfgFlags(flag string) []string {
-	exe := lookPath("python3-config", "python-config")
-	if exe == "" {
-		return nil
+	exe := resolveTool("python3-config", "python-config")
+	if exe != "" {
+		args := []string{flag}
+		if flag == "--ldflags" {
+			args = append(args, "--embed")
+		}
+		out, err := exec.Command(exe, args...).Output()
+		if err == nil && len(strings.Fields(string(out))) > 0 {
+			return strings.Fields(string(out))
+		}
 	}
-	args := []string{flag}
-	if flag == "--ldflags" {
-		args = append(args, "--embed")
+	if pkg := resolveTool("pkg-config"); pkg != "" {
+		pFlag := "--cflags"
+		if flag == "--ldflags" {
+			pFlag = "--libs"
+		}
+		out, err := exec.Command(pkg, pFlag, "python3-embed").Output()
+		if err != nil {
+			out, err = exec.Command(pkg, pFlag, "python3").Output()
+		}
+		if err == nil {
+			return strings.Fields(string(out))
+		}
 	}
-	out, err := exec.Command(exe, args...).Output()
-	if err != nil {
-		return nil
-	}
-	return strings.Fields(string(out))
+	return nil
 }
 
 func buildAll(root string) error {
+	augmentProcessPath()
+
 	bedrockDir := filepath.Join(root, "bedrock")
 	trailDir := filepath.Join(root, "trail")
 	httpDir := filepath.Join(root, "readwire-http")
@@ -200,20 +209,32 @@ func buildAll(root string) error {
 	_ = os.MkdirAll(buildDir, 0o755)
 	_ = os.MkdirAll(binDir, 0o755)
 
-	makeBin := lookPath("mingw32-make", "make")
-	gccBin := lookPath("gcc", "clang")
-	arBin := lookPath("ar")
+	makeBin := resolveTool("mingw32-make", "make")
+	gccBin := resolveTool("gcc", "clang")
+	arBin := resolveTool("ar")
 	if arBin == "" {
 		arBin = "ar"
 	}
 	if makeBin == "" || gccBin == "" {
-		return fmt.Errorf("gcc and make are required to compile Readwire")
+		return fmt.Errorf("gcc/clang and make are required to compile Readwire (not found in PATH or standard OS install dirs)")
+	}
+	statusInfo("Using compiler: " + gccBin)
+	statusInfo("Using make    : " + makeBin)
+
+	extraInc, extraLD := extraIncludeAndLibFlags()
+	makeEnvFlags := []string{"CC=" + gccBin}
+	if len(extraInc) > 0 || len(extraLD) > 0 {
+		// Pass extra include/lib paths (e.g. Homebrew keg-only libpcap, MSYS2/Npcap SDK)
+		makeEnvFlags = append(makeEnvFlags,
+			"CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -O2 -Iinclude -Isrc/internal "+strings.Join(extraInc, " "),
+			"PCAP_LIBS="+strings.Join(extraLD, " ")+" -lpcap",
+		)
 	}
 
-	if err := runLive("", makeBin, "-C", bedrockDir); err != nil {
+	if err := runLive("", makeBin, append([]string{"-C", bedrockDir}, makeEnvFlags...)...); err != nil {
 		return err
 	}
-	if err := runLive("", makeBin, "-C", trailDir); err != nil {
+	if err := runLive("", makeBin, "-C", trailDir, "CC="+gccBin); err != nil {
 		return err
 	}
 
@@ -223,6 +244,7 @@ func buildAll(root string) error {
 		"-I" + filepath.Join(httpDir, "bedpy", "include"),
 		"-I" + filepath.Join(httpDir, "server", "include"),
 	}
+	incFlags = append(incFlags, extraInc...)
 	pyInc := pyCfgFlags("--includes")
 	pyLD := pyCfgFlags("--ldflags")
 
@@ -275,8 +297,10 @@ func buildAll(root string) error {
 		filepath.Join(bedrockDir, "build", "libbedrock.a"),
 		filepath.Join(trailDir, "build", "libbedcode.a"),
 		bedpyLib,
-		"-o", readwireExe, pcapFlag,
+		"-o", readwireExe,
 	)
+	linkArgs = append(linkArgs, extraLD...)
+	linkArgs = append(linkArgs, pcapFlag)
 	linkArgs = append(linkArgs, pyLD...)
 	linkArgs = append(linkArgs, "-lm", "-pthread")
 	if err := runLive("", gccBin, linkArgs...); err != nil {
@@ -294,53 +318,75 @@ func buildAll(root string) error {
 	return nil
 }
 
-func hasPcapHeader() bool {
-	for _, p := range []string{"/usr/include/pcap/pcap.h", "/usr/include/pcap.h", "/usr/local/include/pcap/pcap.h", "/usr/local/include/pcap.h"} {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 func missingDeps() []string {
+	augmentProcessPath()
 	var missing []string
-	for _, t := range []string{"git", "gcc", "make", "python3-config", "bwrap", "iw", "ip"} {
-		if lookPath(t) == "" {
-			missing = append(missing, t)
+	if resolveTool("git") == "" {
+		missing = append(missing, "git")
+	}
+	if resolveTool("gcc", "clang") == "" {
+		missing = append(missing, "gcc")
+	}
+	if resolveTool("mingw32-make", "make") == "" {
+		missing = append(missing, "make")
+	}
+	if resolveTool("python3-config", "python-config") == "" {
+		missing = append(missing, "python3-dev/config")
+	}
+	if runtime.GOOS == "linux" {
+		for _, t := range []string{"bwrap", "iw", "ip"} {
+			if resolveTool(t) == "" {
+				missing = append(missing, t)
+			}
+		}
+		if !hasSyscallHeader() {
+			missing = append(missing, "linux-syscall-headers")
 		}
 	}
-	if runtime.GOOS != "windows" && !hasPcapHeader() {
+	if !hasPcapHeader() {
 		missing = append(missing, "libpcap-headers")
 	}
 	return missing
 }
 
-func installMissingDeps(reader *bufio.Reader, autoYes bool) {
+func installMissingDeps(reader *bufio.Reader, autoYes bool) bool {
 	missing := missingDeps()
 	if len(missing) == 0 {
-		statusOK("All build and runtime dependencies are already installed.")
-		return
+		statusOK("All build, header, and runtime dependencies are installed.")
+		return true
 	}
 	statusWarn("Missing dependencies: " + strings.Join(missing, ", "))
 	if !autoYes && !promptYesNo(reader, "Install missing dependencies using your system package manager?", true) {
-		return
+		return false
 	}
 
 	if runtime.GOOS == "windows" {
-		if lookPath("winget") != "" {
-			if lookPath("git") == "" {
-				_ = runLive("", "winget", "install", "--id", "Git.Git", "-e", "--accept-package-agreements", "--accept-source-agreements")
+		if winget := resolveTool("winget"); winget != "" {
+			if resolveTool("git") == "" {
+				_ = runLive("", winget, "install", "--id", "Git.Git", "-e", "--accept-package-agreements", "--accept-source-agreements")
 			}
-			if lookPath("gcc") == "" {
-				_ = runLive("", "winget", "install", "--id", "MSYS2.MSYS2", "-e", "--accept-package-agreements", "--accept-source-agreements")
+			if resolveTool("gcc", "clang") == "" {
+				_ = runLive("", winget, "install", "--id", "MSYS2.MSYS2", "-e", "--accept-package-agreements", "--accept-source-agreements")
 			}
-		} else if lookPath("choco") != "" {
-			_ = runLive("", "choco", "install", "-y", "git", "mingw", "make")
+		} else if choco := resolveTool("choco"); choco != "" {
+			_ = runLive("", choco, "install", "-y", "git", "mingw", "make", "python")
 		} else {
-			statusWarn("Neither winget nor choco found; install Git, MSYS2 (gcc/make), and Npcap manually.")
+			statusWarn("Neither winget nor choco found; install Git, MSYS2 (gcc/make/libpcap), and Npcap manually.")
 		}
-		return
+		// If MSYS2 is installed, install gcc, make, libpcap headers, and python headers inside MSYS2!
+		for _, msysBash := range []string{`C:\msys64\usr\bin\bash.exe`, `C:\tools\msys64\usr\bin\bash.exe`} {
+			if _, err := os.Stat(msysBash); err == nil {
+				statusInfo("Installing MinGW64 C toolchain, libpcap, and Python headers via MSYS2...")
+				_ = runLive("", msysBash, "-lc",
+					"pacman -Sy --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-make mingw-w64-x86_64-libpcap mingw-w64-x86_64-python git")
+				break
+			}
+		}
+		augmentProcessPath()
+		if !hasPcapHeader() {
+			statusWarn("Npcap/libpcap headers not found. Install Npcap SDK (C:\\npcap-sdk) or MSYS2 mingw-w64-x86_64-libpcap.")
+		}
+		return len(missingDeps()) == 0
 	}
 
 	sudoPrefix := func(cmd []string) (string, []string) {
@@ -352,81 +398,188 @@ func installMissingDeps(reader *bufio.Reader, autoYes bool) {
 
 	var cmd []string
 	switch {
-	case lookPath("pacman") != "":
-		cmd = []string{"pacman", "-S", "--needed", "--noconfirm", "base-devel", "git", "libpcap", "python", "bubblewrap", "iw", "iproute2"}
-	case lookPath("apt-get") != "":
+	case resolveTool("pacman") != "":
+		cmd = []string{"pacman", "-Sy", "--needed", "--noconfirm", "base-devel", "linux-api-headers", "git", "libpcap", "python", "bubblewrap", "iw", "iproute2"}
+	case resolveTool("apt-get") != "":
 		p, a := sudoPrefix([]string{"apt-get", "update"})
 		_ = runLive("", p, a...)
-		cmd = []string{"apt-get", "install", "-y", "build-essential", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
-	case lookPath("dnf") != "":
-		cmd = []string{"dnf", "install", "-y", "gcc", "make", "git", "libpcap-devel", "python3-devel", "bubblewrap", "iw", "iproute"}
-	case lookPath("apk") != "":
-		cmd = []string{"apk", "add", "build-base", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
-	case lookPath("brew") != "":
+		cmd = []string{"apt-get", "install", "-y", "build-essential", "linux-libc-dev", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
+	case resolveTool("dnf") != "":
+		cmd = []string{"dnf", "install", "-y", "gcc", "make", "kernel-headers", "glibc-devel", "git", "libpcap-devel", "python3-devel", "bubblewrap", "iw", "iproute"}
+	case resolveTool("apk") != "":
+		cmd = []string{"apk", "add", "build-base", "linux-headers", "git", "libpcap-dev", "python3-dev", "bubblewrap", "iw", "iproute2"}
+	case resolveTool("brew") != "":
 		cmd = []string{"brew", "install", "git", "libpcap", "python"}
 	default:
-		statusWarn("Unsupported package manager; install gcc, make, git, libpcap-dev, python3-dev, bwrap, iw, iproute2 manually.")
-		return
+		statusWarn("Unsupported package manager; install gcc, make, git, libpcap-dev, linux-headers, python3-dev, bwrap, iw, iproute2 manually.")
+		return false
 	}
 
 	bin, args := sudoPrefix(cmd)
 	if err := runLive("", bin, args...); err != nil {
 		statusErr("Dependency installation failed: " + err.Error())
-		return
+		return false
 	}
+	augmentProcessPath()
 	statusOK("Dependencies installed.")
+	return true
 }
 
-func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
+func cmdSetup(root string, forcePath *bool, autoResume bool, reader *bufio.Reader) {
 	printBanner("Readwire v1.0 Native Installer", fmt.Sprintf("OS: %s/%s  |  Target: %s", runtime.GOOS, runtime.GOARCH, root))
 	const total = 6
+	augmentProcessPath()
 
-	stepHeader(1, total, "Checking Environment & Dependencies")
-	installMissingDeps(reader, forcePath != nil && *forcePath)
-	for _, t := range []string{"git", "gcc", "make", "python3-config"} {
-		if p := lookPath(t); p != "" {
-			statusOK(fmt.Sprintf("Found %-14s -> %s", t, p))
-		} else {
-			statusWarn("Missing " + t)
+	st := loadInstallState(root)
+	resumeMode := false
+	if len(st.Completed) > 0 {
+		var doneList []string
+		for _, k := range []string{"deps", "repos", "modules", "drivers", "build", "path"} {
+			if st.Completed[k] {
+				doneList = append(doneList, k)
+			}
 		}
-	}
-
-	stepHeader(2, total, "Cloning / Updating Bedrock, Trail, and readwire-http")
-	_ = os.MkdirAll(root, 0o755)
-	for _, r := range componentRepos {
-		dest := filepath.Join(root, r.name)
-		if _, err := os.Stat(filepath.Join(dest, ".git")); err == nil {
-			statusInfo("Pulling " + r.name + "...")
-			_ = runLive(dest, "git", "pull", "--ff-only")
-		} else {
-			statusInfo("Cloning " + r.name + " from " + r.url + "...")
-			if err := runLive("", "git", "clone", r.url, dest); err != nil {
-				statusErr("Clone failed for " + r.name + ": " + err.Error())
-				return
+		if len(doneList) > 0 {
+			statusInfo("Previous progress found (completed: " + strings.Join(doneList, ", ") + ").")
+			if st.LastError != "" {
+				statusWarn("Previous failure: " + st.LastError)
+			}
+			if autoResume || (reader != nil && promptYesNo(reader, "Resume from where setup left off?", true)) {
+				resumeMode = true
+			} else {
+				st = &installState{Completed: map[string]bool{}}
+				saveInstallState(root, st)
 			}
 		}
 	}
 
-	stepHeader(3, total, "Selecting Modular .trs Library & Optional Wiki")
 	autoAll := forcePath != nil
-	selectAndStageTrsLib(root, reader, autoAll)
-	installWiki := true
-	if !autoAll && reader != nil {
-		installWiki = promptYesNo(reader, "  Install the Readwire Wiki encyclopedia module?", true)
-	}
-	if installWiki && !autoAll {
-		stageWebModule(root, true, reader)
+
+	stepHeader(1, total, "Checking Environment, Headers & Dependencies")
+	if resumeMode && st.Completed["deps"] && len(missingDeps()) == 0 {
+		statusOK("Resumed: dependencies already verified.")
 	} else {
-		stageWebModule(root, installWiki, nil)
+		for {
+			installMissingDeps(reader, autoAll && *forcePath)
+			for _, t := range []string{"git", "gcc", "make", "python3-config"} {
+				var p string
+				switch t {
+				case "gcc":
+					p = resolveTool("gcc", "clang")
+				case "make":
+					p = resolveTool("mingw32-make", "make")
+				case "python3-config":
+					p = resolveTool("python3-config", "python-config")
+				default:
+					p = resolveTool(t)
+				}
+				if p != "" {
+					statusOK(fmt.Sprintf("Found %-14s -> %s", t, p))
+				} else {
+					statusWarn("Missing " + t)
+				}
+			}
+			if hasPcapHeader() {
+				statusOK("Found libpcap headers")
+			} else {
+				statusWarn("Missing libpcap headers (pcap/pcap.h)")
+			}
+			if hasSyscallHeader() {
+				statusOK("Found syscall headers")
+			} else {
+				statusWarn("Missing sys/syscall.h headers")
+			}
+
+			if resolveTool("git") != "" && resolveTool("gcc", "clang") != "" && resolveTool("mingw32-make", "make") != "" {
+				st.Completed["deps"] = true
+				st.LastError = ""
+				saveInstallState(root, st)
+				break
+			}
+			if autoAll || reader == nil || !promptYesNo(reader, "Required build tools are still missing. Retry dependency check/install?", false) {
+				st.LastError = "missing required build tools"
+				saveInstallState(root, st)
+				break
+			}
+		}
+	}
+
+	stepHeader(2, total, "Cloning / Updating Bedrock, Trail, and readwire-http")
+	if resumeMode && st.Completed["repos"] {
+		statusOK("Resumed: repositories already cloned.")
+	} else {
+		_ = os.MkdirAll(root, 0o755)
+		gitBin := resolveTool("git")
+		if gitBin == "" {
+			gitBin = "git"
+		}
+		for _, r := range componentRepos {
+			dest := filepath.Join(root, r.name)
+			for {
+				var err error
+				if _, statErr := os.Stat(filepath.Join(dest, ".git")); statErr == nil {
+					statusInfo("Pulling " + r.name + "...")
+					err = runLive(dest, gitBin, "pull", "--ff-only")
+				} else {
+					_ = os.RemoveAll(dest) // clean partial failed clone before retry
+					statusInfo("Cloning " + r.name + " from " + r.url + "...")
+					err = runLive("", gitBin, "clone", r.url, dest)
+				}
+				if err == nil {
+					break
+				}
+				st.LastError = "git sync failed for " + r.name + ": " + err.Error()
+				saveInstallState(root, st)
+				statusErr(st.LastError)
+				if autoAll || reader == nil || !promptYesNo(reader, "Retry "+r.name+" now?", true) {
+					return
+				}
+			}
+		}
+		st.Completed["repos"] = true
+		st.LastError = ""
+		saveInstallState(root, st)
+	}
+
+	stepHeader(3, total, "Selecting Modular .trs Library & Optional Wiki")
+	if resumeMode && st.Completed["modules"] {
+		statusOK("Resumed: .trs library and Wiki already staged.")
+	} else {
+		selectAndStageTrsLib(root, reader, autoAll)
+		installWiki := true
+		if !autoAll && reader != nil {
+			installWiki = promptYesNo(reader, "  Install the Readwire Wiki encyclopedia module?", true)
+		}
+		if installWiki && !autoAll {
+			stageWebModule(root, true, reader)
+		} else {
+			stageWebModule(root, installWiki, nil)
+		}
+		st.Completed["modules"] = true
+		st.LastError = ""
+		saveInstallState(root, st)
 	}
 
 	stepHeader(4, total, "Synchronizing Drivers")
 	syncDrivers(root)
+	st.Completed["drivers"] = true
+	saveInstallState(root, st)
 
 	stepHeader(5, total, "Compiling Native Binaries & Libraries")
-	if err := buildAll(root); err != nil {
-		statusErr("Build failed: " + err.Error())
-		return
+	for {
+		err := buildAll(root)
+		if err == nil {
+			st.Completed["build"] = true
+			st.LastError = ""
+			saveInstallState(root, st)
+			break
+		}
+		st.LastError = "build failed: " + err.Error()
+		saveInstallState(root, st)
+		statusErr(st.LastError)
+		if autoAll || reader == nil || !promptYesNo(reader, "Retry compilation now?", true) {
+			return
+		}
 	}
 
 	stepHeader(6, total, "Configuring $PATH")
@@ -434,11 +587,13 @@ func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
 	if forcePath != nil {
 		doPath = *forcePath
 	} else {
-		doPath = promptYesNo(reader, "Add Readwire binaries to your $PATH?", true)
+		doPath = promptYesNo(reader, "Add Readwire & detected compiler toolchain to your $PATH?", true)
 	}
 	if doPath {
-		addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
+		dirs := append([]string{filepath.Join(root, "bin")}, discoveredToolPathDirs()...)
+		addToPath(dirs, filepath.Join(root, "bin"))
 	}
+	clearInstallState(root)
 
 	fmt.Println()
 	statusOK("Readwire v1.0 installed cleanly at " + root)

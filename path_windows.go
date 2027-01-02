@@ -3,6 +3,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -10,20 +11,32 @@ import (
 
 func addToPath(dirs []string, _ string) {
 	var clean []string
+	seen := map[string]bool{}
 	for _, d := range dirs {
-		if abs, err := filepath.Abs(d); err == nil {
+		if abs, err := filepath.Abs(d); err == nil && !seen[abs] {
+			seen[abs] = true
 			clean = append(clean, abs)
 		}
 	}
+	if len(clean) == 0 {
+		return
+	}
+	var quoted []string
+	for _, d := range clean {
+		quoted = append(quoted, "'"+strings.ReplaceAll(d, "'", "''")+"'")
+	}
 	ps := `$cur = [Environment]::GetEnvironmentVariable('Path','User'); ` +
 		`$parts = @(); if ($cur) { $parts = $cur -split ';' | Where-Object { $_ -ne '' } }; ` +
-		`foreach ($d in @('` + strings.Join(clean, "','") + `')) { if ($parts -notcontains $d) { $parts += $d } }; ` +
+		`foreach ($d in @(` + strings.Join(quoted, ",") + `)) { if ($parts -notcontains $d) { $parts += $d } }; ` +
 		`[Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')`
 	if err := exec.Command("powershell", "-NoProfile", "-Command", ps).Run(); err != nil {
 		statusWarn("Failed to update Windows User PATH: " + err.Error())
-		return
+	} else {
+		statusOK("Updated Windows User PATH: " + strings.Join(clean, "; "))
 	}
-	statusOK("Updated Windows User PATH (reopen terminal to apply).")
+	// Also update current process PATH immediately.
+	curProc := os.Getenv("PATH")
+	_ = os.Setenv("PATH", strings.Join(clean, ";")+";"+curProc)
 }
 
 func removeFromPath(root string) {

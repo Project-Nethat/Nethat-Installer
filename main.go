@@ -17,7 +17,7 @@ func runTUI(root string) {
 		printBanner("Readwire v1.0 Native TUI Installer & Manager", fmt.Sprintf("OS: %s/%s  |  Dir: %s", runtime.GOOS, runtime.GOARCH, root))
 		fmt.Println("  1) Setup / Clone, Build & Configure $PATH (Interactive Modules)")
 		fmt.Println("  2) Synchronize with Remote Repos (Bedrock, Trail, readwire-http)")
-		fmt.Println("  3) Select .trs Library Categories (WiFi, Ethernet, IP, Link)")
+		fmt.Println("  3) Select .trs Library Categories (WiFi, Ethernet, IP, Link, Bluetooth, Bus)")
 		fmt.Println("  4) Toggle Optional Wiki Module (Install / Remove)")
 		fmt.Println("  5) Add .trs Library from Local Folder (unique merge)")
 		fmt.Println("  6) Download .trs Library from URL (unique merge)")
@@ -36,7 +36,7 @@ func runTUI(root string) {
 					root = abs
 				}
 			}
-			cmdSetup(root, nil, reader)
+			cmdSetup(root, nil, false, reader)
 		case "2":
 			cmdSync(root)
 		case "3":
@@ -61,7 +61,8 @@ func runTUI(root string) {
 				downloadTrsLibrary(u, root)
 			}
 		case "7":
-			addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
+			dirs := append([]string{filepath.Join(root, "bin")}, discoveredToolPathDirs()...)
+			addToPath(dirs, filepath.Join(root, "bin"))
 		case "8":
 			cmdStatus(root)
 		case "9":
@@ -88,6 +89,7 @@ func expandHome(p string) string {
 func main() {
 	dirFlag := flag.String("dir", "", "Target Readwire install/workspace directory")
 	pathFlag := flag.Bool("path", false, "Add to $PATH during setup without prompting")
+	resumeFlag := flag.Bool("resume", false, "Resume from last completed setup step without prompting")
 	flag.Parse()
 
 	root := defaultInstallDir()
@@ -111,13 +113,14 @@ func main() {
 			t := true
 			fp = &t
 		}
-		cmdSetup(root, fp, reader)
+		cmdSetup(root, fp, *resumeFlag, reader)
 	case "sync":
 		cmdSync(root)
 	case "status":
 		cmdStatus(root)
 	case "path-add":
-		addToPath([]string{filepath.Join(root, "bin")}, filepath.Join(root, "bin"))
+		dirs := append([]string{filepath.Join(root, "bin")}, discoveredToolPathDirs()...)
+		addToPath(dirs, filepath.Join(root, "bin"))
 	case "path-remove":
 		removeFromPath(root)
 	case "uninstall":
