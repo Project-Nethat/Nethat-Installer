@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -56,12 +58,23 @@ func copyDir(src, dst string) error {
 }
 
 func hasWikiInstalled(root string) bool {
-	_, err := os.Stat(filepath.Join(root, "web", "src", "wiki", "index.js"))
+	_, err := os.Stat(filepath.Join(root, "web", "wiki", "wiki_manifest.json"))
 	return err == nil
 }
 
-// stageWebModule copies readwire-http/web into <root>/web, optionally excluding the Wiki module.
-func stageWebModule(root string, installWiki bool) {
+type wikiManifest struct {
+	Version    int               `json:"version"`
+	Categories []json.RawMessage `json:"categories"`
+}
+
+type wikiCategoryMeta struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// stageWebModule copies readwire-http/web into <root>/web, optionally allowing
+// the user to choose which Wiki categories to install (or omitting Wiki entirely).
+func stageWebModule(root string, installWiki bool, reader *bufio.Reader) {
 	httpDir := filepath.Join(root, "readwire-http")
 	srcWeb := filepath.Join(httpDir, "web")
 	dstWeb := filepath.Join(root, "web")
@@ -73,12 +86,71 @@ func stageWebModule(root string, installWiki bool) {
 		statusWarn("Failed to stage web UI: " + err.Error())
 		return
 	}
+	dstWiki := filepath.Join(dstWeb, "wiki")
 	if !installWiki {
-		_ = os.RemoveAll(filepath.Join(dstWeb, "src", "wiki"))
+		_ = os.RemoveAll(dstWiki)
 		statusInfo("Wiki module omitted per user selection.")
-	} else {
-		statusOK("Wiki encyclopedia module installed.")
+		return
 	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(srcWeb, "wiki", "wiki_manifest.json"))
+	if err != nil {
+		statusOK("Wiki module installed.")
+		return
+	}
+	var man wikiManifest
+	if err := json.Unmarshal(rawManifest, &man); err != nil || len(man.Categories) == 0 {
+		statusOK("Wiki module installed.")
+		return
+	}
+
+	if reader != nil {
+		fmt.Println("\n  Select Readwire Wiki Categories to install:")
+		var metas []wikiCategoryMeta
+		for i, rawCat := range man.Categories {
+			var m wikiCategoryMeta
+			_ = json.Unmarshal(rawCat, &m)
+			metas = append(metas, m)
+			fmt.Printf("    %2d) %s\n", i+1, m.Title)
+		}
+		ans := promptLine(reader, "  Enter numbers (e.g. 1,4) or 'all' [all]: ")
+		if ans != "" && strings.ToLower(ans) != "all" {
+			keepIdx := map[int]bool{}
+			for _, tok := range strings.Split(ans, ",") {
+				n, convErr := strconv.Atoi(strings.TrimSpace(tok))
+				if convErr == nil && n >= 1 && n <= len(metas) {
+					keepIdx[n-1] = true
+				}
+			}
+			if len(keepIdx) > 0 {
+				var filtered []json.RawMessage
+				keepDirs := map[string]bool{}
+				for i, rawCat := range man.Categories {
+					if keepIdx[i] {
+						filtered = append(filtered, rawCat)
+						keepDirs[metas[i].ID] = true
+					}
+				}
+				man.Categories = filtered
+				outBytes, _ := json.MarshalIndent(man, "", "  ")
+				_ = os.WriteFile(filepath.Join(dstWiki, "wiki_manifest.json"), outBytes, 0o644)
+				for _, m := range metas {
+					if !keepDirs[m.ID] {
+						_ = os.RemoveAll(filepath.Join(dstWiki, m.ID))
+					}
+				}
+				var names []string
+				for i, m := range metas {
+					if keepIdx[i] {
+						names = append(names, m.Title)
+					}
+				}
+				statusOK("Installed Wiki categories: " + strings.Join(names, ", "))
+				return
+			}
+		}
+	}
+	statusOK("Installed all Readwire Wiki categories.")
 }
 
 func syncDrivers(root string) {
@@ -342,7 +414,11 @@ func cmdSetup(root string, forcePath *bool, reader *bufio.Reader) {
 	if !autoAll && reader != nil {
 		installWiki = promptYesNo(reader, "  Install the Readwire Wiki encyclopedia module?", true)
 	}
-	stageWebModule(root, installWiki)
+	if installWiki && !autoAll {
+		stageWebModule(root, true, reader)
+	} else {
+		stageWebModule(root, installWiki, nil)
+	}
 
 	stepHeader(4, total, "Synchronizing Drivers")
 	syncDrivers(root)
@@ -384,7 +460,7 @@ func cmdSync(root string) {
 		}
 	}
 	syncDrivers(root)
-	stageWebModule(root, hadWiki || !dirExists(filepath.Join(root, "web")))
+	stageWebModule(root, hadWiki || !dirExists(filepath.Join(root, "web")), nil)
 	if !dirExists(filepath.Join(root, "trs_lib")) {
 		selectAndStageTrsLib(root, nil, true)
 	}

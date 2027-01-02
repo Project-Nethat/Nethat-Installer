@@ -44,8 +44,12 @@ func runTUI(root string) {
 		case "4":
 			cur := hasWikiInstalled(root)
 			statusInfo(fmt.Sprintf("Wiki module is currently: %v", cur))
-			installWiki := promptYesNo(reader, "Install / keep the Readwire Wiki encyclopedia module?", !cur)
-			stageWebModule(root, installWiki)
+			installWiki := promptYesNo(reader, "Install / configure the Readwire Wiki encyclopedia module?", !cur)
+			if installWiki {
+				stageWebModule(root, true, reader)
+			} else {
+				stageWebModule(root, false, nil)
+			}
 		case "5":
 			p := promptLine(reader, "Enter path to .trs folder: ")
 			if p != "" {
@@ -123,9 +127,9 @@ func main() {
 	case "trs-select":
 		selectAndStageTrsLib(root, reader, false)
 	case "wiki-on":
-		stageWebModule(root, true)
+		stageWebModule(root, true, reader)
 	case "wiki-off":
-		stageWebModule(root, false)
+		stageWebModule(root, false, nil)
 	case "trs-add":
 		if len(args) < 2 {
 			statusErr("Usage: readwire-installer trs-add <folder>")
